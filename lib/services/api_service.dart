@@ -3,9 +3,8 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 class ApiService {
-  // Replace with your server's IP if testing on a physical device (e.g., 'http://192.168.1.5:5000')
-  // Android emulator uses 10.0.2.2 to access localhost
-  static const String baseUrl = 'http://192.168.254.118:5000';
+  // Production backend deployed on Render
+  static const String baseUrl = 'https://shaq-cabbage.onrender.com';
 
   Future<Map<String, dynamic>> predictDisease(File imageFile) async {
     try {
