@@ -1,0 +1,10 @@
+flask
+flask-cors
+opencv-python-headless
+numpy
+scikit-learn
+scikit-image
+scipy
+groq
+python-dotenv
+gunicorn
