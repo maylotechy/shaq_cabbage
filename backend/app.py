@@ -5,6 +5,8 @@ import joblib
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from skimage.feature import graycomatrix, graycoprops, local_binary_pattern
+from skimage.filters import gabor_kernel
+from scipy import ndimage as ndi
 from groq import Groq
 from dotenv import load_dotenv
 
@@ -15,8 +17,8 @@ app = Flask(__name__)
 CORS(app)
 
 # --- CONFIGURATION ---
-MODEL_PATH = 'models/cabbage_svm_model.pkl'
-SCALER_PATH = 'models/feature_scaler.pkl'
+MODEL_PATH = 'models/svm_model_44.pkl'
+SCALER_PATH = 'models/feature_scaler_44.pkl'
 CONFIDENCE_THRESHOLD = 0.70
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = "llama-3.3-70b-versatile"
@@ -52,49 +54,50 @@ def load_models():
 load_models()
 
 # --- FEATURE EXTRACTION (REQUIRED PIPELINE) ---
-def segment_and_extract(img_bytes):
+def extract_advanced_features(img_bytes):
     # Decode image from HTTP request
     img = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return None
-    
+        
     img = cv2.resize(img, (224, 224))
     img = cv2.GaussianBlur(img, (5, 5), 0)
 
-    hsv_img = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    lower_bound = np.array([15, 20, 20]) 
-    upper_bound = np.array([100, 255, 255])
-    mask = cv2.inRange(hsv_img, lower_bound, upper_bound)
-    
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5,5))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    
-    segmented_img = cv2.bitwise_and(img, img, mask=mask)
-    gray = cv2.cvtColor(segmented_img, cv2.COLOR_BGR2GRAY)
-    
     features = []
-    valid_pixels = mask > 0
-    if not np.any(valid_pixels):
-        valid_pixels = np.ones_like(mask, dtype=bool)
-        
-    for i in range(3):
-        channel = segmented_img[:,:,i]
-        features.extend([np.mean(channel[valid_pixels]), np.std(channel[valid_pixels])])
-    for i in range(3):
-        channel = hsv_img[:,:,i]
-        features.extend([np.mean(channel[valid_pixels]), np.std(channel[valid_pixels])])
-        
+    
+    # Convert to Grayscale for texture analysis
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    
+    # 1. RGB Mean & Std (6 features)
+    features.extend([np.mean(img[:,:,i]) for i in range(3)] + [np.std(img[:,:,i]) for i in range(3)])
+    
+    # 2. HSV Mean & Std (6 features)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    features.extend([np.mean(hsv[:,:,i]) for i in range(3)] + [np.std(hsv[:,:,i]) for i in range(3)])
+    
+    # 3. Greenness Index (1 feature)
+    b, g, r = cv2.split(img.astype(np.float32) / 255.0)
+    features.append(np.mean(2 * g - r - b))
+    
+    # 4. GLCM Texture (2 features)
     glcm = graycomatrix(gray, distances=[5], angles=[0], levels=256, symmetric=True, normed=True)
     features.extend([graycoprops(glcm, 'contrast')[0,0], graycoprops(glcm, 'homogeneity')[0,0]])
     
-    lbp = local_binary_pattern(gray, 24, 3, method='uniform')
-    (hist, _) = np.histogram(lbp[valid_pixels].ravel(), bins=np.arange(0, 27), range=(0, 26))
+    # 5. Local Binary Pattern - LBP (26 features)
+    radius, n_points = 3, 24
+    lbp = local_binary_pattern(gray, n_points, radius, method='uniform')
+    (hist, _) = np.histogram(lbp.ravel(), bins=np.arange(0, n_points + 3), range=(0, n_points + 2))
     features.extend(hist.astype("float") / (hist.sum() + 1e-6))
     
-    edges = cv2.Canny(gray, 100, 200)
-    features.append(np.mean(edges[valid_pixels]) / 255.0)
+    # 6. Gabor Filters (2 features)
+    kernel = np.real(gabor_kernel(frequency=0.1, theta=np.pi/4))
+    filtered = ndi.convolve(gray, kernel, mode='wrap')
+    features.extend([np.mean(filtered), np.var(filtered)])
     
+    # 7. Canny Edges (1 feature)
+    features.append(np.mean(cv2.Canny(gray, 100, 200)) / 255.0)
+    
+    # Return exactly 44 features, reshaped for a single prediction
     return np.array(features).reshape(1, -1)
 
 # --- GROQ INTEGRATION ---
@@ -138,7 +141,7 @@ def predict():
 
     try:
         # Extract features
-        features = segment_and_extract(img_bytes)
+        features = extract_advanced_features(img_bytes)
         if features is None:
             return jsonify({'error': 'Invalid image format'}), 400
 
